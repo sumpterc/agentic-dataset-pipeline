@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dataset Run Review"
+  short_description: "Review dataset artifacts and release readiness"
+  default_prompt: "Use $review-dataset-run to review this dataset run for release readiness."

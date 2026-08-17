@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dataset Sanitation"
+  short_description: "Review dataset sanitation risks and deterministic gates"
+  default_prompt: "Use $sanitize-dataset to review this run's sanitation risks and propose deterministic checks."

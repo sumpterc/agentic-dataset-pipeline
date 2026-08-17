@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dataset Research"
+  short_description: "Research sources and freeze an evidence-backed spec"
+  default_prompt: "Use $research-dataset to research sources and propose an evidence-backed dataset specification."

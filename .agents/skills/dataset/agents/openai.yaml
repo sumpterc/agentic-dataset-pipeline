@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dataset Factory"
+  short_description: "Build an audited dataset from a plain-language brief"
+  default_prompt: "Start or continue the local Dataset Factory workflow."

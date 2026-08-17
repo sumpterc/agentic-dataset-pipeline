@@ -1,0 +1,11 @@
+.env
+.venv/
+.pytest_cache/
+**/__pycache__/
+*.py[cod]
+.DS_Store
+.claude/settings.local.json
+data/
+dataset-output/
+.dataset-factory/
+*.building/

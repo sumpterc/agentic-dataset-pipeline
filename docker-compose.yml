@@ -1,0 +1,33 @@
+services:
+  dataset-factory:
+    build:
+      context: .
+      dockerfile: Dockerfile.dataset-factory
+    image: dataset-factory:0.2.0
+    restart: unless-stopped
+    environment:
+      DATASET_FACTORY_HOME: /data/dataset_factory
+      DATASET_FACTORY_SKILLS: /app/skills
+      DATASET_FACTORY_BROWSER_HOST: 127.0.0.1
+      DATASET_FACTORY_BROWSER_PORT: "8765"
+    volumes:
+      - ./dataset-output:/data/dataset_factory
+      - ./.dataset-factory:/exchange
+      - ./:/workspace:ro
+    ports:
+      - "127.0.0.1:8765:8765"
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    read_only: true
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+      start_period: 5s
+    command: ["dataset-factory-server", "--host", "0.0.0.0", "--port", "8765"]

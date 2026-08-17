@@ -1,0 +1,18 @@
+{
+  "name": "ddr-local-pilot",
+  "question": "Create a revision-aware DDR timing-table fixture.",
+  "intended_uses": ["pipeline validation", "table reasoning"],
+  "as_of": "2026-07-20T00:00:00Z",
+  "publication_target": "private",
+  "sources": [
+    {
+      "uri": "examples/fixtures/ddr/timings.csv",
+      "source_kind": "file",
+      "payload_type": "table",
+      "selection_reason": "Repository-owned deterministic smoke fixture, not a standards source.",
+      "rights": {"status": "verified", "license": "CC0-1.0", "evidence_uri": "https://creativecommons.org/publicdomain/zero/1.0/"},
+      "options": {"field_mapping": {"group_key": "part", "available_at": "available_at", "revision_id": "revision_id"}}
+    }
+  ],
+  "split": {"strategy": "temporal", "validation_after": "2026-04-01T00:00:00Z", "test_after": "2026-07-01T00:00:00Z"}
+}

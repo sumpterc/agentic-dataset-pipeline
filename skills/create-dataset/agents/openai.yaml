@@ -1,0 +1,4 @@
+interface:
+  display_name: "Create Dataset"
+  short_description: "Build an evidence-backed dataset from a brief"
+  default_prompt: "Use $create-dataset to turn my brief into an audited dataset."

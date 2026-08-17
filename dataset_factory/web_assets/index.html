@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Dataset Factory</title>
+    <link rel="stylesheet" href="/assets/style.css">
+  </head>
+  <body>
+    <header>
+      <div>
+        <p class="eyebrow">LOCAL DATASET WORKSPACE</p>
+        <h1>Dataset Factory</h1>
+      </div>
+      <span id="connection" class="pill">connecting</span>
+    </header>
+    <main>
+      <section class="card composer">
+        <h2>What should we build?</h2>
+        <p>Describe the subject, useful sources, intended audience, constraints, and desired outputs. Your local agent will research the details.</p>
+        <textarea id="brief" rows="6" placeholder="Example: Create a current, permissively licensed dataset about…"></textarea>
+        <div class="row end"><button id="create">Start research</button></div>
+        <p id="create-error" class="error"></p>
+      </section>
+
+      <section class="workspace">
+        <aside class="card">
+          <div class="section-title"><h2>Runs</h2><button id="refresh" class="quiet">Refresh</button></div>
+          <div id="runs" class="run-list"><p class="muted">No runs yet.</p></div>
+        </aside>
+        <article id="detail" class="card detail">
+          <div class="empty"><h2>Your run will appear here</h2><p>Start with a plain-language brief above.</p></div>
+        </article>
+      </section>
+    </main>
+    <script src="/assets/app.js" defer></script>
+  </body>
+</html>

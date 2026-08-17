@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dataset-factory"
+version = "0.2.0"
+description = "LLM-guided, deterministic, multi-domain dataset creation pipeline"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "duckdb>=1.3,<2",
+  "pyarrow>=20,<24",
+]
+
+[project.optional-dependencies]
+mcp = [
+  "mcp[cli]>=1.27,<1.29",
+  "pydantic-settings>=2.5,<2.15",
+  "starlette>=0.41,<1",
+  "uvicorn>=0.34,<1",
+]
+pdf = ["pypdf>=5,<7"]
+dev = ["pytest>=8,<10", "pyyaml>=6,<7"]
+
+[project.scripts]
+dataset-factory = "dataset_factory.cli:main"
+dataset-factory-mcp = "dataset_factory.mcp_server:main"
+dataset-factory-server = "dataset_factory.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["dataset_factory"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "dataset_factory/bundled_skills"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

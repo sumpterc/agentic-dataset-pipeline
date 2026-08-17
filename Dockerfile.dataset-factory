@@ -1,0 +1,34 @@
+FROM python:3.13-slim@sha256:ffb752e139c0a19692a43af8d8523b274222dd68eebad5d583b45c2201c6e30a AS builder
+
+WORKDIR /build
+COPY requirements-build.lock /build/
+RUN pip install --no-cache-dir --require-hashes -r requirements-build.lock
+
+COPY pyproject.toml README.md LICENSE NOTICE /build/
+COPY dataset_factory /build/dataset_factory
+COPY skills /build/skills
+RUN pip wheel --no-cache-dir --no-deps --no-build-isolation --wheel-dir /wheels .
+
+FROM python:3.13-slim@sha256:ffb752e139c0a19692a43af8d8523b274222dd68eebad5d583b45c2201c6e30a
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.lock /app/requirements.lock
+RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock
+COPY --from=builder /wheels/dataset_factory-0.2.0-py3-none-any.whl /wheels/dataset_factory-0.2.0-py3-none-any.whl
+RUN pip install --no-cache-dir --no-deps /wheels/dataset_factory-0.2.0-py3-none-any.whl
+COPY skills /app/skills
+
+RUN useradd --create-home --uid 10001 factory \
+    && mkdir -p /data/dataset_factory /srv \
+    && chown -R factory:factory /data /app
+
+USER factory
+WORKDIR /srv
+ENV DATASET_FACTORY_HOME=/data/dataset_factory
+ENV DATASET_FACTORY_SKILLS=/app/skills
+
+EXPOSE 8765
+CMD ["dataset-factory-server", "--host", "0.0.0.0", "--port", "8765"]

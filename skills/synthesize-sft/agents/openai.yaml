@@ -1,0 +1,4 @@
+interface:
+  display_name: "Grounded SFT Synthesis"
+  short_description: "Create evidence-grounded SFT candidates for verification"
+  default_prompt: "Use $synthesize-sft to create grounded SFT candidates from this run's eligible records."
