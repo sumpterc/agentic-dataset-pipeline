@@ -58,7 +58,6 @@ if _DEFAULT_TERMS.is_file():
     load_terms(_DEFAULT_TERMS)
 
 NUMBER_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:×|x|%|times|speedup)", re.I)
-TABLE_LINE_RE = re.compile(r"\d+\s*\|\s*\d+|\d+\.\d+\s+\d+\.\d+\s+\d+\.\d+")
 
 
 def abstract_claims(abstract: str) -> list[str]:
@@ -85,7 +84,9 @@ def protocol_token_count(body: str) -> int:
 
 
 def count_references(body: str) -> int:
-    # Heuristic: numbered reference list entries near the end.
+    """Numbered [n] reference entries (author-year styles read as 0, which
+    is conservative: it only ever *adds* thin_protocol flags, never hides
+    a genuinely thin paper)."""
     matches = re.findall(r"\n\s*\[(\d{1,3})\]\s+[A-Z]", body)
     return max((int(m) for m in matches), default=0)
 
@@ -135,9 +136,11 @@ def main() -> None:
                     {"flag": "thin_protocol", "protocol_tokens": tokens, "references": refs}
                 )
 
-            # 3. Superlative claim with no table-like content in the body.
-            if any(s in abstract.lower() for s in SUPERLATIVES) and not any(
-                TABLE_LINE_RE.search(line) for line in body.splitlines()
+            # 3. Superlative claim with no table captions anywhere in the body.
+            # (Extracted tables rarely survive as pipe/decimal lines; a
+            # "Table N" caption reference is the reliable signal.)
+            if any(s in abstract.lower() for s in SUPERLATIVES) and not re.search(
+                r"\bTable\s+\d+", body
             ):
                 flags.append({"flag": "claim_without_table"})
 
