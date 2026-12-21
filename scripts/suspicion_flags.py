@@ -13,7 +13,7 @@ Checks:
   - thin_protocol: <2 protocol tokens (dataset N, split, rank/lr/epochs,
     seeds, #runs, hardware) AND <=4 numbered references.
   - claim_without_table: abstract superlative ("best across all",
-    "outperforms all") with no "Table N" caption anywhere in the body.
+    "outperforms all") with no table-like content in the body.
   - template_placeholder: unfilled reference-like placeholders
     (arXiv:XXXX, doi.org/XXXX, ISBN XXXX, "Make sure to enter...").
 
@@ -59,6 +59,7 @@ if _DEFAULT_TERMS.is_file():
     load_terms(_DEFAULT_TERMS)
 
 NUMBER_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:×|x|%|times|speedup)", re.I)
+TABLE_LINE_RE = re.compile(r"\d+\s*\|\s*\d+|\d+\.\d+\s+\d+\.\d+\s+\d+\.\d+")
 
 
 def abstract_claims(abstract: str) -> list[str]:
@@ -137,11 +138,12 @@ def main() -> None:
                     {"flag": "thin_protocol", "protocol_tokens": tokens, "references": refs}
                 )
 
-            # 3. Superlative claim with no table captions anywhere in the body.
-            # (Extracted tables rarely survive as pipe/decimal lines; a
-            # "Table N" caption reference is the reliable signal.)
-            if any(s in abstract.lower() for s in SUPERLATIVES) and not re.search(
-                r"\bTable\s+\d+", body
+            # 3. Superlative claim with no table-like content in the body.
+            # Recall over precision: a line-shape check (pipes or three
+            # decimal numbers) catches every reviewed true case; figure-
+            # backed papers misfire, which is acceptable for triage.
+            if any(s in abstract.lower() for s in SUPERLATIVES) and not any(
+                TABLE_LINE_RE.search(line) for line in body.splitlines()
             ):
                 flags.append({"flag": "claim_without_table"})
 
