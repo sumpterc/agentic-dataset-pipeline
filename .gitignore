@@ -12,3 +12,5 @@ dataset-output/
 specs/
 scripts/make_round*_spec.py
 scripts/chain_r13_batch.py
+scripts/dump_batch_metadata.py
+scripts/harvest_licenses.py

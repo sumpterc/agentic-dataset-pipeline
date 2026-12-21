@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from dataset_factory.adapters import AdapterRegistry, ArmDocsAdapter
+from dataset_factory.adapters import AdapterRegistry, DocumentationServiceAdapter
 from dataset_factory.models import SourceCandidate
 
 
@@ -34,11 +34,11 @@ def _patch_get(monkeypatch, routes: dict[str, list[_FakeResponse]]):
         queue = routes[url]
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
-    monkeypatch.setattr(ArmDocsAdapter, "_get", staticmethod(fake_get))
+    monkeypatch.setattr(DocumentationServiceAdapter, "_get", staticmethod(fake_get))
     return calls
 
 
-def test_arm_docs_resolves_pdf_resource(tmp_path, monkeypatch):
+def test_documentation_service_resolves_pdf_resource(tmp_path, monkeypatch):
     root = json.dumps(
         {
             "title": "Arm Cortex-A76 Core Technical Reference Manual",
@@ -63,7 +63,7 @@ def test_arm_docs_resolves_pdf_resource(tmp_path, monkeypatch):
             "https://documentation-service.arm.com/static/bbb?token=": [_FakeResponse(200, pdf)],
         },
     )
-    objects = list(ArmDocsAdapter().acquire(_source(), tmp_path / "raw"))
+    objects = list(DocumentationServiceAdapter().acquire(_source(), tmp_path / "raw"))
     assert len(objects) == 1
     obj = objects[0]
     assert obj.media_type == "application/pdf"
@@ -75,17 +75,17 @@ def test_arm_docs_resolves_pdf_resource(tmp_path, monkeypatch):
     assert obj.source_uri.endswith("static/bbb?token=")
 
 
-def test_arm_docs_no_pdf_resource_raises(tmp_path, monkeypatch):
+def test_documentation_service_no_pdf_resource_raises(tmp_path, monkeypatch):
     root = json.dumps({"title": "Empty", "_links": {"resources": []}}).encode()
     _patch_get(
         monkeypatch,
         {"https://documentation-service.arm.com/documentation/100798/latest": [_FakeResponse(200, root)]},
     )
-    with pytest.raises(RuntimeError, match="no PDF resource"):
-        list(ArmDocsAdapter().acquire(_source(), tmp_path / "raw"))
+    with pytest.raises(RuntimeError, match="no pdf resource"):
+        list(DocumentationServiceAdapter().acquire(_source(), tmp_path / "raw"))
 
 
-def test_arm_docs_retries_transient_server_errors(tmp_path, monkeypatch):
+def test_documentation_service_retries_transient_server_errors(tmp_path, monkeypatch):
     monkeypatch.setattr("dataset_factory.adapters.time.sleep", lambda *_args: None)
     root = json.dumps(
         {
@@ -107,9 +107,9 @@ def test_arm_docs_retries_transient_server_errors(tmp_path, monkeypatch):
             "https://documentation-service.arm.com/static/ccc?token=": [_FakeResponse(200, b"%PDF-1.7 ok")],
         },
     )
-    objects = list(ArmDocsAdapter().acquire(_source(), tmp_path / "raw"))
+    objects = list(DocumentationServiceAdapter().acquire(_source(), tmp_path / "raw"))
     assert len(objects) == 1
 
 
 def test_registry_resolves_arm_docs_sources():
-    assert isinstance(AdapterRegistry().resolve(_source()), ArmDocsAdapter)
+    assert isinstance(AdapterRegistry().resolve(_source()), DocumentationServiceAdapter)

@@ -3,9 +3,10 @@
 
 Inputs (all read-only):
   --audit      audit-stage records.parquet for a batch
-  --r12-run    round-12 run dir (metadata feeds for abstracts/venue signals)
+  --metadata   metadata JSON sidecar (id -> title/abstract/comment/journal_ref/published)
   --openalex   optional enrichment JSONL (harvest_openalex.py output)
   --licenses   optional enrichment JSONL (harvest_licenses.py output)
+  --terms      domain vocabulary JSON (default: quality_terms.json)
   --out        output JSONL, one row per paper
 
 Verdict logic (evidence-based, from batch-0 reading audits):
@@ -24,13 +25,10 @@ import argparse
 import json
 import re
 import sys
-import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from pathlib import Path
 
 import pyarrow.parquet as pq
-
-NS = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
 
 # Domain vocabulary lives in quality_terms.json (data, not code) so the
 # filter stays generic: swap the file for a different corpus domain.
@@ -59,33 +57,23 @@ def load_terms(path: Path) -> None:
 load_terms(Path(__file__).with_name("quality_terms.json"))
 
 
-def load_metadata(r12_run: Path) -> dict[str, dict]:
-    acquire = r12_run / "artifacts" / "acquire"
-    meta: dict[str, dict] = {}
-    for line in (acquire / "objects.jsonl").read_text().splitlines():
-        row = json.loads(line)
-        blob = acquire / row["blob"]
-        if not blob.is_file():
-            continue
-        try:
-            root = ET.fromstring(blob.read_text(encoding="utf-8", errors="replace"))
-        except ET.ParseError:
-            continue
-        for entry in root.findall("a:entry", NS):
-            match = re.search(r"arxiv\.org/abs/(.+)$", (entry.findtext("a:id", "", NS) or "").strip())
-            if not match:
-                continue
-            base_id = re.sub(r"v\d+$", "", match.group(1))
-            if base_id in meta:
-                continue
-            meta[base_id] = {
-                "title": re.sub(r"\s+", " ", entry.findtext("a:title", "", NS)).strip(),
-                "abstract": re.sub(r"\s+", " ", entry.findtext("a:summary", "", NS)).strip(),
-                "comment": entry.findtext("x:comment", "", NS) or "",
-                "journal_ref": entry.findtext("x:journal_ref", "", NS) or "",
-                "published": (entry.findtext("a:published", "", NS) or "").strip(),
-            }
-    return meta
+def load_metadata_json(path: Path) -> dict[str, dict]:
+    """Metadata sidecar: {id: {title, abstract, comment, journal_ref, published}}.
+
+    Produced by a metadata dump tool (e.g. dump_batch_metadata.py for
+    arXiv Atom feeds); the filter itself stays source-agnostic.
+    """
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    return {
+        pid: {
+            "title": (entry.get("title") or "").strip(),
+            "abstract": (entry.get("abstract") or "").strip(),
+            "comment": entry.get("comment") or "",
+            "journal_ref": entry.get("journal_ref") or "",
+            "published": (entry.get("published") or "").strip(),
+        }
+        for pid, entry in raw.items()
+    }
 
 
 def load_sidecar(path: str | None, key: str = "id") -> dict[str, dict]:
@@ -173,7 +161,7 @@ def topic_score(title: str, abstract: str, excerpt: str = "") -> tuple[int, int,
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--audit", required=True)
-    parser.add_argument("--r12-run", required=True)
+    parser.add_argument("--metadata", required=True, help="metadata JSON sidecar (id -> title/abstract/comment/journal_ref/published)")
     parser.add_argument("--openalex", default=None)
     parser.add_argument("--licenses", default=None)
     parser.add_argument("--terms", default=None, help="domain vocabulary JSON (default: quality_terms.json next to this script)")
@@ -183,7 +171,7 @@ def main() -> int:
     if args.terms:
         load_terms(Path(args.terms))
 
-    meta = load_metadata(Path(args.r12_run))
+    meta = load_metadata_json(Path(args.metadata))
     openalex = load_sidecar(args.openalex)
     licenses = load_sidecar(args.licenses)
 
