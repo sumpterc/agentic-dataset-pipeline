@@ -53,7 +53,9 @@ def load_terms(path: Path) -> None:
     TEMPLATE_MARKERS = data["template_markers"]
 
 
-load_terms(Path(__file__).with_name("suspicion_terms.json"))
+_DEFAULT_TERMS = Path(__file__).with_name("suspicion_terms.json")
+if _DEFAULT_TERMS.is_file():
+    load_terms(_DEFAULT_TERMS)
 
 NUMBER_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:×|x|%|times|speedup)", re.I)
 TABLE_LINE_RE = re.compile(r"\d+\s*\|\s*\d+|\d+\.\d+\s+\d+\.\d+\s+\d+\.\d+")
@@ -98,6 +100,8 @@ def main() -> None:
 
     if args.terms:
         load_terms(Path(args.terms))
+    elif not PROTOCOL_PATTERNS:
+        raise SystemExit("no heuristic patterns loaded: pass --terms <patterns.json>")
 
     meta = json.loads(Path(args.metadata).read_text())
     by_paper: dict[str, list[dict]] = {}

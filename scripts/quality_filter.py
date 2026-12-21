@@ -54,7 +54,9 @@ def load_terms(path: Path) -> None:
     STRICT_MARKERS = data["strict_markers"]
 
 
-load_terms(Path(__file__).with_name("quality_terms.json"))
+_DEFAULT_TERMS = Path(__file__).with_name("quality_terms.json")
+if _DEFAULT_TERMS.is_file():
+    load_terms(_DEFAULT_TERMS)
 
 
 def load_metadata_json(path: Path) -> dict[str, dict]:
@@ -170,6 +172,8 @@ def main() -> int:
 
     if args.terms:
         load_terms(Path(args.terms))
+    elif not STRONG_TERMS:
+        raise SystemExit("no domain vocabulary loaded: pass --terms <vocabulary.json>")
 
     meta = load_metadata_json(Path(args.metadata))
     openalex = load_sidecar(args.openalex)
