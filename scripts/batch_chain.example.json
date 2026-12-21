@@ -1,0 +1,18 @@
+{
+  "state_path": "data/dataset_factory/batch-chain-state.json",
+  "advance_on": "acquire",
+  "max_index": 11,
+  "batch_size": 12000,
+  "source_run": "data/dataset_factory/runs/<enumeration-run-id>",
+  "spec_path_template": "specs/<campaign>-b{index}.json",
+  "spec_generator": [
+    "{python}",
+    "scripts/make_spec.py",
+    "{source_run}",
+    "batch",
+    "{index}",
+    "{batch_size}",
+    "{spec_path}"
+  ],
+  "brief_template": "<Campaign> batch {index}: <description>"
+}
