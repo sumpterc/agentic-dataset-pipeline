@@ -3,6 +3,7 @@ from __future__ import annotations
 import mimetypes
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -334,6 +335,102 @@ class HttpAdapter:
         )
 
 
+class ArmDocsAdapter:
+    """Fetch Arm documentation manuals via the documentation-service API.
+
+    The Arm docs portal is a React SPA behind TLS-fingerprint bot
+    detection, so plain urllib gets 403 and crawls get only a JS shell.
+    The documentation-service API (reachable with a Chrome-impersonated
+    TLS fingerprint) exposes each manual as a single static PDF under
+    ``_links.resources``; this adapter resolves that PDF and downloads it.
+    """
+
+    name = "arm-docs"
+
+    def match(self, source: SourceCandidate) -> float:
+        return 1.0 if source.source_kind == "arm-docs" else 0.0
+
+    @staticmethod
+    def _get(url: str, timeout: int):
+        try:
+            from curl_cffi import requests as _creq
+        except ImportError as error:
+            raise RuntimeError(
+                "arm-docs sources require curl_cffi "
+                "(pip install 'dataset-factory[impersonate]')"
+            ) from error
+        return _creq.get(url, impersonate="chrome", timeout=timeout)
+
+    def acquire(self, source: SourceCandidate, raw_dir: Path) -> Iterable[AcquiredObject]:
+        parsed = urllib.parse.urlsplit(source.uri)
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) < 2 or parts[0] != "documentation":
+            raise ValueError(f"arm-docs source requires a documentation URI: {source.uri}")
+        doc_id = parts[1]
+        timeout = int(source.options.get("timeout", 120))
+        maximum = int(source.options.get("max_bytes", 512 * 1024 * 1024))
+        if maximum <= 0:
+            raise ValueError("arm-docs max_bytes must be positive")
+
+        def fetch(url: str) -> bytes:
+            last_error: Exception | None = None
+            for attempt in range(3):
+                response = self._get(url, timeout)
+                if response.status_code == 200:
+                    return response.content
+                if response.status_code in {404, 410}:
+                    raise RuntimeError(f"arm-docs resource not found: {url}")
+                if response.status_code >= 500 or response.status_code == 429:
+                    last_error = RuntimeError(
+                        f"arm-docs HTTP {response.status_code} for {url}"
+                    )
+                else:
+                    raise RuntimeError(f"arm-docs HTTP {response.status_code} for {url}")
+                if attempt < 2:
+                    time.sleep(10 * (attempt + 1))
+            assert last_error is not None
+            raise last_error
+
+        root = json.loads(fetch(source.uri).decode("utf-8", "replace"))
+        resources = root.get("_links", {}).get("resources", [])
+        pdfs = [entry for entry in resources if entry.get("extension") == "pdf"]
+        if not pdfs:
+            raise RuntimeError(f"no PDF resource found for arm-docs document {doc_id}")
+        pdf_href = pdfs[0]["href"]
+        if not pdf_href.startswith("http"):
+            pdf_href = urllib.parse.urljoin("https://documentation-service.arm.com/", pdf_href)
+        body = fetch(pdf_href)
+        if len(body) > maximum:
+            raise RuntimeError(f"arm-docs PDF exceeds max_bytes={maximum}: {pdf_href}")
+        digest = hashlib.sha256(body).hexdigest()
+        target = raw_dir / "blobs" / digest[:2] / digest
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            temporary = target.with_name(f".{target.name}.{threading.get_ident()}.tmp")
+            temporary.write_bytes(body)
+            temporary.replace(target)
+        filename = Path(urllib.parse.urlsplit(pdfs[0].get("name", "")).path).name or f"{doc_id}.pdf"
+        yield AcquiredObject(
+            source_id=f"src-{sha256_text(pdf_href)[:20]}",
+            source_uri=pdf_href,
+            local_path=target,
+            raw_sha256=digest,
+            size_bytes=len(body),
+            media_type="application/pdf",
+            retrieved_at=utc_now(),
+            group_key=source.group_key or f"arm-docs:{doc_id}",
+            rights_status=source.rights.status,
+            license=source.rights.license,
+            metadata={
+                "filename": filename,
+                "requested_uri": source.uri,
+                "doc_id": doc_id,
+                "doc_title": root.get("title"),
+                "doc_version": root.get("versionLabel"),
+            },
+        )
+
+
 class CrawlAdapter:
     name = "bounded-web-crawl"
 
@@ -645,7 +742,7 @@ class GitAdapter:
 class AdapterRegistry:
     def __init__(self, adapters: list[SourceAdapter] | None = None):
         self.adapters = adapters or [
-            LocalPathAdapter(), GitAdapter(), CrawlAdapter(), HttpAdapter(), *source_adapters()
+            LocalPathAdapter(), GitAdapter(), CrawlAdapter(), HttpAdapter(), ArmDocsAdapter(), *source_adapters()
         ]
 
     def resolve(self, source: SourceCandidate) -> SourceAdapter:
