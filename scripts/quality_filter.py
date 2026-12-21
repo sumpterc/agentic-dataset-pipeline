@@ -158,18 +158,15 @@ def rescue_topic_fit(
     """Second chance for papers whose abstract lacks LLM vocabulary but
     whose first pages name a concrete model/framework (vLLM, Llama, ...)
     or use 'llm' as a standalone word. Learned from 849 human-audited
-    papers: this recovers ~40% of abstract-only false drops without
+    papers: this recovers most abstract-only false drops without
     admitting related-work mentions (which lack model names)."""
-    text2 = excerpt_text(rows, 2)
-    if text2:
-        s, w, n = topic_score(title, abstract, text2)
-        if MODEL_NAME_RE.search(text2) and (s + w) > n:
+    text5 = excerpt_text(rows, 5)
+    if text5:
+        s, w, n = topic_score(title, abstract, text5)
+        if MODEL_NAME_RE.search(text5) and (s + w) > n:
             return True, "rescued: model/framework named in first pages"
-    text1 = excerpt_text(rows, 1)
-    if text1:
-        s, w, n = topic_score(title, abstract, text1)
-        if LLM_WORD_RE.search(text1) and n == 0:
-            return True, "rescued: 'llm' in first page"
+        if LLM_WORD_RE.search(text5) and n == 0:
+            return True, "rescued: 'llm' in first pages"
     return False, None
 
 
