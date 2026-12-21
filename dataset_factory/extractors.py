@@ -161,6 +161,10 @@ def extract(item: AcquiredObject, requested_type: str = "auto") -> Iterable[dict
             reader = PdfReader(io.BytesIO(data))
             for index, page in enumerate(reader.pages):
                 text = page.extract_text() or ""
+                # pypdf can emit lone surrogates (e.g. \ud835) for
+                # math-alphanumeric glyphs; a single such character must
+                # not abort extraction of the whole paper.
+                text = text.encode("utf-8", errors="replace").decode("utf-8")
                 yield _record(
                     item,
                     payload_type="document",
