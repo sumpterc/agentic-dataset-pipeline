@@ -42,10 +42,38 @@ POSITIVE_TERMS = [
     "language model", "llm", "rag", "retrieval", "multimodal", "instruction tuning",
     "vision-language", "vlm", "lmm",
 ]
+
+# LLM-specific terms: at least one must appear for a paper to count as on-topic.
+# Generic terms (neural, tensor, kernel, attention, ...) only support a hit.
+STRONG_TERMS = [
+    "llm", "language model", "large language", "gpt", "llama", "qwen", "mistral",
+    "gemma", "bert", "roberta", "t5", "transformer", "kv cache", "speculative",
+    "dpo", "grpo", "rlhf", "quantization", "quantized", "fine-tun", "pretrain",
+    "pre-trained", "post-train", "posttrain", "rag", "retrieval", "multimodal",
+    "vision-language", "vlm", "lmm", "triton", "cuda", "inference",
+    "mixture of experts", "moe", "unlearning", "model merging", "model editing",
+    "interpretability", "probing", "vllm", "sglang", "tensorrt",
+    "flash-attention", "flashattention", "causal language", "instruction tuning",
+]
+# Terms that only count as positive when an LLM-backbone term is also present
+# (LoRA/LoRa homonym: radio papers and non-LLM PEFT dominate otherwise).
+BACKBONE_TERMS = [
+    "llm", "language model", "gpt", "llama", "qwen", "mistral", "gemma", "bert",
+    "roberta", "t5", "transformer", "decoder", "multimodal", "vlm", "lmm",
+    "vision-language", "causal language",
+]
+# Terms that only ever support a strong hit.
+WEAK_TERMS = [
+    "kernel", "serving", "gpu", "attention", "decoding", "batching", "flash",
+    "alignment", "distillation", "pruning", "compression", "embedding", "vector",
+    "accelerat", "throughput", "latency", "memory", "tensor", "neural", "lora",
+]
 NEGATIVE_TERMS = [
     "mesh", "glyph", "ancient greek", "philolog", "medical imaging",
     "histology", "papyri", "handwriting", "cartoon", "3d rendering",
     "texture synthesis", "protein folding", "crystallography",
+    "long range", "lorawan", "spreading factor", "radio", "wireless",
+    "sensor network", "gateway",
 ]
 
 VENUE_PATTERNS = [
@@ -102,11 +130,20 @@ def venue_signal(meta: dict) -> tuple[bool, bool, str | None]:
     return has_venue, strict, found
 
 
-def topic_score(title: str, abstract: str) -> tuple[int, int]:
+def topic_score(title: str, abstract: str) -> tuple[int, int, int]:
+    """Return (strong_hits, weak_hits, negative_hits) for title+abstract.
+
+    'lora' counts as strong only when an LLM-backbone term is also present;
+    otherwise it is a weak hit (LoRa radio / non-LLM PEFT homonyms).
+    """
     text = f"{title} {abstract}".lower()
-    pos = sum(1 for term in POSITIVE_TERMS if term in text)
+    strong = sum(1 for term in STRONG_TERMS if term in text)
+    weak = sum(1 for term in WEAK_TERMS if term in text)
+    if "lora" in text and any(term in text for term in BACKBONE_TERMS):
+        strong += 1
+        weak -= 1  # counted above in WEAK_TERMS; promote it
     neg = sum(1 for term in NEGATIVE_TERMS if term in text)
-    return pos, neg
+    return strong, weak, neg
 
 
 def main() -> int:
@@ -143,8 +180,9 @@ def main() -> int:
 
             m = meta.get(paper_id, {})
             has_venue, strict, venue = venue_signal(m)
-            pos, neg = topic_score(m.get("title", ""), m.get("abstract", ""))
-            topic_fit = pos >= 2 and pos > neg
+            strong, weak, neg = topic_score(m.get("title", ""), m.get("abstract", ""))
+            total_hits = strong + weak
+            topic_fit = strong >= 1 and total_hits >= 2 and total_hits > neg
 
             oa = openalex.get(paper_id, {})
             citations = oa.get("cited_by_count")
@@ -159,7 +197,7 @@ def main() -> int:
                 reasons.append(f"truncated: {len(paged)} of {true_pages} pages extracted")
             elif not topic_fit:
                 verdict = "drop"
-                reasons.append(f"topic-fit: {pos} positive / {neg} negative abstract hits")
+                reasons.append(f"topic-fit: {strong} strong / {weak} weak / {neg} negative abstract hits")
             elif total_chars < 5000 and len(rows) <= 4 and not (has_venue and strict):
                 verdict = "borderline"
                 reasons.append("thin: few pages and low total text")
@@ -188,7 +226,8 @@ def main() -> int:
                         "error_rows": error_rows,
                         "venue": venue,
                         "venue_strict": strict,
-                        "topic_positive_hits": pos,
+                        "topic_positive_hits": total_hits,
+                        "topic_strong_hits": strong,
                         "topic_negative_hits": neg,
                         "citations": citations,
                         "license": lic,
