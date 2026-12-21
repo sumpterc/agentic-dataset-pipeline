@@ -36,10 +36,11 @@ POSITIVE_TERMS = [
     "kernel", "cuda", "inference", "serving", "quantization", "quantized",
     "lora", "fine-tun", "fine tun", "transformer", "gpu", "attention",
     "kv cache", "decoding", "batching", "triton", "flash", "mixture of experts",
-    "moe", "speculative", "pretrain", "post-train", "posttrain", "alignment",
-    "rlhf", "distillation", "pruning", "compression", "embedding", "vector",
-    "accelerat", "throughput", "latency", "memory", "tensor", "neural",
-    "language model", "llm", "rag", "retrieval",
+    "moe", "speculative", "pretrain", "pre-trained", "post-train", "posttrain",
+    "alignment", "rlhf", "distillation", "pruning", "compression", "embedding",
+    "vector", "accelerat", "throughput", "latency", "memory", "tensor", "neural",
+    "language model", "llm", "rag", "retrieval", "multimodal", "instruction tuning",
+    "vision-language", "vlm", "lmm",
 ]
 NEGATIVE_TERMS = [
     "mesh", "glyph", "ancient greek", "philolog", "medical imaging",
