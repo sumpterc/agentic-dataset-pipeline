@@ -32,61 +32,31 @@ import pyarrow.parquet as pq
 
 NS = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
 
-POSITIVE_TERMS = [
-    "kernel", "cuda", "inference", "serving", "quantization", "quantized",
-    "lora", "fine-tun", "fine tun", "transformer", "gpu", "attention",
-    "kv cache", "decoding", "batching", "triton", "flash", "mixture of experts",
-    "moe", "speculative", "pretrain", "pre-trained", "post-train", "posttrain",
-    "alignment", "rlhf", "distillation", "pruning", "compression", "embedding",
-    "vector", "accelerat", "throughput", "latency", "memory", "tensor", "neural",
-    "language model", "llm", "rag", "retrieval", "multimodal", "instruction tuning",
-    "vision-language", "vlm", "lmm",
-]
+# Domain vocabulary lives in quality_terms.json (data, not code) so the
+# filter stays generic: swap the file for a different corpus domain.
+# Strong terms are domain-specific; weak terms only support a strong hit;
+# backbone terms gate homonyms (e.g. LoRA/LoRa); negatives veto.
+STRONG_TERMS: list[str] = []
+WEAK_TERMS: list[str] = []
+BACKBONE_TERMS: list[str] = []
+NEGATIVE_TERMS: list[str] = []
+VENUE_PATTERNS: list[str] = []
+STRICT_MARKERS: list[str] = []
 
-# LLM-specific terms: at least one must appear for a paper to count as on-topic.
-# Generic terms (neural, tensor, kernel, attention, ...) only support a hit.
-STRONG_TERMS = [
-    "llm", "language model", "language-model", "large language", "gpt", "llama",
-    "qwen", "mistral", "gemma", "bert", "roberta", "t5", "transformer",
-    "kv cache", "speculative", "dpo", "grpo", "rlhf", "quantization",
-    "quantized", "fine-tun", "pretrain", "pre-trained", "post-train",
-    "posttrain", "rag", "retrieval", "multimodal", "vision-language", "vlm",
-    "lmm", "triton", "cuda", "inference", "mixture of experts", "moe",
-    "unlearning", "model merging", "model editing", "interpretability",
-    "probing", "vllm", "sglang", "tensorrt", "flash-attention",
-    "flashattention", "causal language", "instruction tuning",
-    "large reasoning", "reasoning model", "lrm", "expert parallelism",
-    "tensor parallelism", "sequence parallelism", "nccl", "all-reduce",
-    "midtraining", "mid-training", "mlir", "ai compiler",
-]
-# Terms that only count as positive when an LLM-backbone term is also present
-# (LoRA/LoRa homonym: radio papers and non-LLM PEFT dominate otherwise).
-BACKBONE_TERMS = [
-    "llm", "language model", "gpt", "llama", "qwen", "mistral", "gemma", "bert",
-    "roberta", "t5", "transformer", "decoder", "multimodal", "vlm", "lmm",
-    "vision-language", "causal language",
-]
-# Terms that only ever support a strong hit.
-WEAK_TERMS = [
-    "kernel", "serving", "gpu", "attention", "decoding", "batching", "flash",
-    "alignment", "distillation", "pruning", "compression", "embedding", "vector",
-    "accelerat", "throughput", "latency", "memory", "tensor", "neural", "lora",
-]
-NEGATIVE_TERMS = [
-    "mesh", "glyph", "ancient greek", "philolog", "medical imaging",
-    "histology", "papyri", "handwriting", "cartoon", "3d rendering",
-    "texture synthesis", "protein folding", "crystallography",
-    "long range", "lorawan", "spreading factor", "radio", "wireless",
-    "sensor network", "gateway",
-]
 
-VENUE_PATTERNS = [
-    "NeurIPS", "ICML", "ICLR", "ACL", "EMNLP", "NAACL", "CVPR", "ICCV",
-    "ECCV", "AAAI", "COLM", "TMLR", "MLSys", "OSDI", "ASPLOS", "MICRO",
-    "HPCA", "ISCA", "AISTATS", "KDD", "WWW", "VLDB", "USENIX", "SOSP",
-    "EuroSys", "NSDI", "SIGCOMM", "IJCAI", "WACV",
-]
-STRICT_MARKERS = ["accepted", "to appear", "camera-ready", "camera ready"]
+def load_terms(path: Path) -> None:
+    global STRONG_TERMS, WEAK_TERMS, BACKBONE_TERMS, NEGATIVE_TERMS
+    global VENUE_PATTERNS, STRICT_MARKERS
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    STRONG_TERMS = data["strong_terms"]
+    WEAK_TERMS = data["weak_terms"]
+    BACKBONE_TERMS = data["backbone_terms"]
+    NEGATIVE_TERMS = data["negative_terms"]
+    VENUE_PATTERNS = data["venue_patterns"]
+    STRICT_MARKERS = data["strict_markers"]
+
+
+load_terms(Path(__file__).with_name("quality_terms.json"))
 
 
 def load_metadata(r12_run: Path) -> dict[str, dict]:
@@ -206,8 +176,12 @@ def main() -> int:
     parser.add_argument("--r12-run", required=True)
     parser.add_argument("--openalex", default=None)
     parser.add_argument("--licenses", default=None)
+    parser.add_argument("--terms", default=None, help="domain vocabulary JSON (default: quality_terms.json next to this script)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+
+    if args.terms:
+        load_terms(Path(args.terms))
 
     meta = load_metadata(Path(args.r12_run))
     openalex = load_sidecar(args.openalex)
