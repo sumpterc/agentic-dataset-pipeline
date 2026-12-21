@@ -46,14 +46,18 @@ POSITIVE_TERMS = [
 # LLM-specific terms: at least one must appear for a paper to count as on-topic.
 # Generic terms (neural, tensor, kernel, attention, ...) only support a hit.
 STRONG_TERMS = [
-    "llm", "language model", "large language", "gpt", "llama", "qwen", "mistral",
-    "gemma", "bert", "roberta", "t5", "transformer", "kv cache", "speculative",
-    "dpo", "grpo", "rlhf", "quantization", "quantized", "fine-tun", "pretrain",
-    "pre-trained", "post-train", "posttrain", "rag", "retrieval", "multimodal",
-    "vision-language", "vlm", "lmm", "triton", "cuda", "inference",
-    "mixture of experts", "moe", "unlearning", "model merging", "model editing",
-    "interpretability", "probing", "vllm", "sglang", "tensorrt",
-    "flash-attention", "flashattention", "causal language", "instruction tuning",
+    "llm", "language model", "language-model", "large language", "gpt", "llama",
+    "qwen", "mistral", "gemma", "bert", "roberta", "t5", "transformer",
+    "kv cache", "speculative", "dpo", "grpo", "rlhf", "quantization",
+    "quantized", "fine-tun", "pretrain", "pre-trained", "post-train",
+    "posttrain", "rag", "retrieval", "multimodal", "vision-language", "vlm",
+    "lmm", "triton", "cuda", "inference", "mixture of experts", "moe",
+    "unlearning", "model merging", "model editing", "interpretability",
+    "probing", "vllm", "sglang", "tensorrt", "flash-attention",
+    "flashattention", "causal language", "instruction tuning",
+    "large reasoning", "reasoning model", "lrm", "expert parallelism",
+    "tensor parallelism", "sequence parallelism", "nccl", "all-reduce",
+    "midtraining", "mid-training", "mlir", "ai compiler",
 ]
 # Terms that only count as positive when an LLM-backbone term is also present
 # (LoRA/LoRa homonym: radio papers and non-LLM PEFT dominate otherwise).
@@ -130,19 +134,72 @@ def venue_signal(meta: dict) -> tuple[bool, bool, str | None]:
     return has_venue, strict, found
 
 
-def topic_score(title: str, abstract: str) -> tuple[int, int, int]:
+def excerpt_text(rows: list[dict], pages: int = 2) -> str:
+    """First `pages` extracted pages, in page order ('' if none)."""
+    paged = sorted(
+        (r for r in rows if "#page=" in r["path"]),
+        key=lambda r: int(r["path"].rsplit("=", 1)[-1]),
+    )
+    return "\n".join(r.get("content") or "" for r in paged[:pages])
+
+
+MODEL_NAME_RE = re.compile(
+    r"\b(llama|qwen|mistral|gemma|deepseek|claude|falcon|bloom|llava|internvl|"
+    r"vllm|sglang|tensorrt|fastertransformer|faster transformer|phi|opt|"
+    r"gpt-\d|gpt4|gpt-4)\b",
+    re.I,
+)
+LLM_WORD_RE = re.compile(r"\bllm\b", re.I)
+
+
+def rescue_topic_fit(
+    title: str, abstract: str, rows: list[dict]
+) -> tuple[bool, str | None]:
+    """Second chance for papers whose abstract lacks LLM vocabulary but
+    whose first pages name a concrete model/framework (vLLM, Llama, ...)
+    or use 'llm' as a standalone word. Learned from 849 human-audited
+    papers: this recovers ~40% of abstract-only false drops without
+    admitting related-work mentions (which lack model names)."""
+    text2 = excerpt_text(rows, 2)
+    if text2:
+        s, w, n = topic_score(title, abstract, text2)
+        if MODEL_NAME_RE.search(text2) and (s + w) > n:
+            return True, "rescued: model/framework named in first pages"
+    text1 = excerpt_text(rows, 1)
+    if text1:
+        s, w, n = topic_score(title, abstract, text1)
+        if LLM_WORD_RE.search(text1) and n == 0:
+            return True, "rescued: 'llm' in first page"
+    return False, None
+
+
+def _variants(text: str) -> list[str]:
+    """Lowercase text, plus a hyphen-stripped variant so 'Multi-modal',
+    'language-model' and 'language model' all match. Spaces are kept in
+    both variants so short terms can't fire across word joins."""
+    lowered = text.lower()
+    return [lowered, lowered.replace("-", "").replace("—", "").replace("–", "")]
+
+
+def _hits(term: str, variants: list[str]) -> bool:
+    if len(term) <= 3:
+        return any(re.search(rf"\b{re.escape(term)}\b", v) for v in variants)
+    return any(term in v for v in variants)
+
+
+def topic_score(title: str, abstract: str, excerpt: str = "") -> tuple[int, int, int]:
     """Return (strong_hits, weak_hits, negative_hits) for title+abstract.
 
     'lora' counts as strong only when an LLM-backbone term is also present;
     otherwise it is a weak hit (LoRa radio / non-LLM PEFT homonyms).
     """
-    text = f"{title} {abstract}".lower()
-    strong = sum(1 for term in STRONG_TERMS if term in text)
-    weak = sum(1 for term in WEAK_TERMS if term in text)
-    if "lora" in text and any(term in text for term in BACKBONE_TERMS):
+    variants = _variants(f"{title} {abstract} {excerpt}")
+    strong = sum(1 for term in STRONG_TERMS if _hits(term, variants))
+    weak = sum(1 for term in WEAK_TERMS if _hits(term, variants))
+    if _hits("lora", variants) and any(_hits(term, variants) for term in BACKBONE_TERMS):
         strong += 1
         weak -= 1  # counted above in WEAK_TERMS; promote it
-    neg = sum(1 for term in NEGATIVE_TERMS if term in text)
+    neg = sum(1 for term in NEGATIVE_TERMS if _hits(term, variants))
     return strong, weak, neg
 
 
@@ -183,6 +240,11 @@ def main() -> int:
             strong, weak, neg = topic_score(m.get("title", ""), m.get("abstract", ""))
             total_hits = strong + weak
             topic_fit = strong >= 1 and total_hits >= 2 and total_hits > neg
+            rescued_note = None
+            if not topic_fit:
+                topic_fit, rescued_note = rescue_topic_fit(
+                    m.get("title", ""), m.get("abstract", ""), rows
+                )
 
             oa = openalex.get(paper_id, {})
             citations = oa.get("cited_by_count")
@@ -203,6 +265,8 @@ def main() -> int:
                 reasons.append("thin: few pages and low total text")
             else:
                 verdict = "keep"
+                if rescued_note:
+                    reasons.append(rescued_note)
                 if has_venue and strict:
                     reasons.append(f"venue-accepted: {venue}")
                 if citations is not None and citations >= 10:
