@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import re
 import shutil
 import tempfile
+import threading
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -226,6 +229,32 @@ def _balance_capability_examples(
     return sorted(ordinary, key=lambda row: row["example_id"])
 
 
+def _extract_rows(task: tuple[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Extract records for a chunk of acquire-stage object rows.
+
+    Top-level so ProcessPoolExecutor can pickle it. Returns records in
+    input row order, identical to sequential extraction.
+    """
+    source_dir = Path(task[0])
+    records: list[dict[str, Any]] = []
+    for row in task[1]:
+        item = AcquiredObject(
+            source_id=row["source_id"],
+            source_uri=row["source_uri"],
+            local_path=source_dir / row["blob"],
+            raw_sha256=row["raw_sha256"],
+            size_bytes=row["size_bytes"],
+            media_type=row["media_type"],
+            retrieved_at=row["retrieved_at"],
+            group_key=row["group_key"],
+            rights_status=row["rights_status"],
+            license=row.get("license"),
+            metadata=row.get("metadata") or {},
+        )
+        records.extend(extract(item, row.get("payload_type") or "auto"))
+    return records
+
+
 class PipelineRunner:
     def __init__(
         self,
@@ -319,6 +348,135 @@ class PipelineRunner:
         finally:
             _clean_temporary_files(self.store.run_dir)
 
+    def _acquire_one(
+        self, index: int, source: Any, directory: Path, source_log_dir: Path
+    ) -> tuple[int, int]:
+        """Acquire one source into its per-source log; return (rows, bytes).
+
+        On any failure the partial source log is removed and the exception
+        propagates; the caller decides whether to checkpoint or fail the
+        stage. Safe to run concurrently for distinct source indexes: each
+        source owns its log file, and blob writes are content-addressed
+        and atomic.
+        """
+        source_log = source_log_dir / f"{index:06d}.jsonl"
+        source_log.unlink(missing_ok=True)
+        adapter = self.adapters.resolve(source)
+        rows = 0
+        byte_sum = 0
+        try:
+            for item in adapter.acquire(source, directory):
+                _append_jsonl(
+                    source_log,
+                    {
+                        "source_index": index,
+                        "source_id": item.source_id,
+                        "source_uri": item.source_uri,
+                        "blob": item.local_path.relative_to(directory).as_posix(),
+                        "raw_sha256": item.raw_sha256,
+                        "size_bytes": item.size_bytes,
+                        "media_type": item.media_type,
+                        "retrieved_at": item.retrieved_at,
+                        "group_key": item.group_key,
+                        "rights_status": item.rights_status,
+                        "license": item.license,
+                        "payload_type": source.payload_type,
+                        "adapter": adapter.name,
+                        "metadata": item.metadata,
+                    },
+                )
+                rows += 1
+                byte_sum += item.size_bytes
+                _check_budget(self.spec, self.store.run_dir)
+                self._enforce_control()
+        except Exception:
+            source_log.unlink(missing_ok=True)
+            raise
+        return rows, byte_sum
+
+    def _acquire_http_parallel(
+        self,
+        pending: list[tuple[int, Any]],
+        directory: Path,
+        source_log_dir: Path,
+        completed: set[int],
+        completed_path: Path,
+        workers: int,
+    ) -> None:
+        """Acquire HTTP sources concurrently, checkpointing as they land.
+
+        Shared writes (checkpoint file, stage detail) are serialized under
+        one lock; per-source logs and blobs never contend. On pause,
+        cancel, or failure, pending work is cancelled and in-flight
+        sources drain: successes are checkpointed, failures keep their
+        logs deleted, so resume re-acquires exactly the unfinished set.
+        """
+        lock = threading.Lock()
+        totals = {"objects": 0, "bytes": 0}
+        for index in sorted(completed):
+            for row in _jsonl(source_log_dir / f"{index:06d}.jsonl"):
+                totals["objects"] += 1
+                totals["bytes"] += int(row["size_bytes"])
+
+        def record(index: int, rows: int, byte_sum: int) -> None:
+            with lock:
+                if index in completed:
+                    return
+                completed.add(index)
+                totals["objects"] += rows
+                totals["bytes"] += byte_sum
+                write_json_atomic(completed_path, {"source_indexes": sorted(completed)})
+                self.store.set_stage(
+                    "acquire",
+                    "running",
+                    {
+                        "completed_sources": len(completed),
+                        "total_sources": len(self.spec.sources),
+                        "remaining_sources": len(self.spec.sources) - len(completed),
+                        "object_count": totals["objects"],
+                        "raw_bytes": totals["bytes"],
+                    },
+                )
+
+        futures: dict[Any, int] = {}
+        handled: set[int] = set()
+
+        def collect(future: Any, *, swallow: bool) -> None:
+            index = futures[future]
+            if index in handled:
+                return
+            handled.add(index)
+            try:
+                rows, byte_sum = future.result()
+            except Exception:
+                if swallow:
+                    return
+                raise
+            record(index, rows, byte_sum)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for index, source in pending:
+                futures[pool.submit(self._acquire_one, index, source, directory, source_log_dir)] = index
+            try:
+                for future in as_completed(futures):
+                    collect(future, swallow=False)
+            except (RunPaused, RunCancelled):
+                for future in futures:
+                    future.cancel()
+                for future in as_completed(futures):
+                    collect(future, swallow=True)
+                raise
+            except Exception:
+                for future in futures:
+                    future.cancel()
+                for future in as_completed(futures):
+                    collect(future, swallow=True)
+                _prune_unreferenced_blobs(
+                    directory,
+                    [source_log_dir / f"{value:06d}.jsonl" for value in sorted(completed)],
+                )
+                raise
+
     def acquire(self) -> dict[str, Any]:
         def build(directory: Path) -> dict[str, Any]:
             completed_path = directory / "completed-sources.json"
@@ -329,40 +487,7 @@ class PipelineRunner:
                 completed = set(json.loads(completed_path.read_text()).get("source_indexes", []))
             completed_logs = [source_log_dir / f"{index:06d}.jsonl" for index in completed]
             _prune_unreferenced_blobs(directory, completed_logs)
-            for index, source in enumerate(self.spec.sources):
-                if index in completed:
-                    continue
-                source_log = source_log_dir / f"{index:06d}.jsonl"
-                source_log.unlink(missing_ok=True)
-                adapter = self.adapters.resolve(source)
-                try:
-                    for item in adapter.acquire(source, directory):
-                        _append_jsonl(
-                            source_log,
-                            {
-                                "source_index": index,
-                                "source_id": item.source_id,
-                                "source_uri": item.source_uri,
-                                "blob": item.local_path.relative_to(directory).as_posix(),
-                                "raw_sha256": item.raw_sha256,
-                                "size_bytes": item.size_bytes,
-                                "media_type": item.media_type,
-                                "retrieved_at": item.retrieved_at,
-                                "group_key": item.group_key,
-                                "rights_status": item.rights_status,
-                                "license": item.license,
-                                "payload_type": source.payload_type,
-                                "adapter": adapter.name,
-                                "metadata": item.metadata,
-                            },
-                        )
-                        _check_budget(self.spec, self.store.run_dir)
-                        self._enforce_control()
-                except Exception:
-                    source_log.unlink(missing_ok=True)
-                    logs = [source_log_dir / f"{value:06d}.jsonl" for value in completed]
-                    _prune_unreferenced_blobs(directory, logs)
-                    raise
+            def record_sequential(index: int) -> None:
                 completed.add(index)
                 write_json_atomic(completed_path, {"source_indexes": sorted(completed)})
                 current_logs = [
@@ -380,7 +505,51 @@ class PipelineRunner:
                         "raw_bytes": sum(int(row["size_bytes"]) for row in current_objects),
                     },
                 )
-                self._enforce_control()
+
+            def run_sequential(items: list[tuple[int, Any]]) -> None:
+                for index, source in items:
+                    try:
+                        self._acquire_one(index, source, directory, source_log_dir)
+                    except Exception:
+                        _prune_unreferenced_blobs(
+                            directory,
+                            [source_log_dir / f"{value:06d}.jsonl" for value in completed],
+                        )
+                        raise
+                    record_sequential(index)
+                    self._enforce_control()
+
+            pending = [
+                (index, source)
+                for index, source in enumerate(self.spec.sources)
+                if index not in completed
+            ]
+            workers = max(1, int(getattr(self.spec.budget, "acquire_workers", 1) or 1))
+            if workers <= 1:
+                run_sequential(pending)
+            else:
+                http_pending = [
+                    (index, source)
+                    for index, source in pending
+                    if self.adapters.resolve(source).name == "http"
+                ]
+                other_pending = [
+                    (index, source)
+                    for index, source in pending
+                    if self.adapters.resolve(source).name != "http"
+                ]
+                # Git clones and crawls share work directories; keep them
+                # sequential. HTTP/API sources parallelize safely.
+                run_sequential(other_pending)
+                if http_pending:
+                    self._acquire_http_parallel(
+                        http_pending,
+                        directory,
+                        source_log_dir,
+                        completed,
+                        completed_path,
+                        workers,
+                    )
             logs = [source_log_dir / f"{index:06d}.jsonl" for index in sorted(completed)]
             objects = [row for log in logs for row in _jsonl(log)]
             object_log = directory / "objects.jsonl"
@@ -401,22 +570,28 @@ class PipelineRunner:
         source_dir = self._stage_dir("acquire")
 
         def build(directory: Path) -> dict[str, Any]:
-            records: list[dict[str, Any]] = []
-            for row in _jsonl(source_dir / "objects.jsonl"):
-                item = AcquiredObject(
-                    source_id=row["source_id"],
-                    source_uri=row["source_uri"],
-                    local_path=source_dir / row["blob"],
-                    raw_sha256=row["raw_sha256"],
-                    size_bytes=row["size_bytes"],
-                    media_type=row["media_type"],
-                    retrieved_at=row["retrieved_at"],
-                    group_key=row["group_key"],
-                    rights_status=row["rights_status"],
-                    license=row.get("license"),
-                    metadata=row.get("metadata") or {},
-                )
-                records.extend(extract(item, row.get("payload_type") or "auto"))
+            rows = list(_jsonl(source_dir / "objects.jsonl"))
+            workers = max(1, int(getattr(self.spec.budget, "normalize_workers", 1) or 1))
+            if workers <= 1:
+                records = _extract_rows((str(source_dir), rows))
+            else:
+                # PDF extraction is pure-Python CPU work; a process pool
+                # uses real cores. executor.map preserves input order.
+                # Spawn context: pyarrow leaves threads alive after
+                # earlier stages, and forking a multi-threaded process
+                # deadlocks children on inherited locks.
+                chunks = [rows[i : i + 100] for i in range(0, len(rows), 100)]
+                with ProcessPoolExecutor(
+                    max_workers=workers,
+                    mp_context=multiprocessing.get_context("spawn"),
+                ) as pool:
+                    records = [
+                        record
+                        for chunk_records in pool.map(
+                            _extract_rows, [(str(source_dir), chunk) for chunk in chunks]
+                        )
+                        for record in chunk_records
+                    ]
             reports: dict[str, Any] = {}
             candidates: list[dict[str, Any]] = []
             with tempfile.TemporaryDirectory(prefix="dataset-factory-transform-") as scratch:

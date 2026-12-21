@@ -227,6 +227,8 @@ class ResourceBudget:
     maximum_scratch_gib: float | None = None
     network_workers: int = 8
     cpu_workers: int = 4
+    acquire_workers: int = 1
+    normalize_workers: int = 1
 
     @classmethod
     def from_dict(cls, value: dict[str, Any] | None) -> "ResourceBudget":
@@ -244,6 +246,8 @@ class ResourceBudget:
             ),
             network_workers=max(1, int(value.get("network_workers", 8))),
             cpu_workers=max(1, int(value.get("cpu_workers", 4))),
+            acquire_workers=min(8, max(1, int(value.get("acquire_workers", 1)))),
+            normalize_workers=min(16, max(1, int(value.get("normalize_workers", 1)))),
         )
         if budget.minimum_free_gib is not None and budget.minimum_free_gib < 0:
             raise ValueError("minimum_free_gib cannot be negative")

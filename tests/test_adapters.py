@@ -145,3 +145,62 @@ def test_http_adapter_rechecks_final_url_before_reading(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="non-public"):
         list(HttpAdapter().acquire(source, tmp_path / "raw"))
+
+
+def test_http_adapter_skips_missing_documents(tmp_path, monkeypatch):
+    def missing(request, **kwargs):
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr("dataset_factory.adapters._open_public_http", missing)
+    source = SourceCandidate.from_dict(
+        {
+            "uri": "https://example.test/withdrawn.pdf",
+            "source_kind": "http",
+            "rights": {"status": "verified", "license": "CC0-1.0"},
+        }
+    )
+    assert list(HttpAdapter().acquire(source, tmp_path / "raw")) == []
+
+
+def test_http_adapter_raises_on_server_errors(tmp_path, monkeypatch):
+    def boom(request, **kwargs):
+        raise urllib.error.HTTPError(request.full_url, 500, "Server Error", {}, None)
+
+    monkeypatch.setattr("dataset_factory.adapters._open_public_http", boom)
+    monkeypatch.setattr("dataset_factory.adapters.time.sleep", lambda *_args: None)
+    source = SourceCandidate.from_dict(
+        {
+            "uri": "https://example.test/data",
+            "source_kind": "http",
+            "rights": {"status": "verified", "license": "CC0-1.0"},
+        }
+    )
+    with pytest.raises(urllib.error.HTTPError):
+        list(HttpAdapter().acquire(source, tmp_path / "raw"))
+
+
+def test_http_adapter_retries_transient_server_errors(tmp_path, monkeypatch):
+    calls = {"n": 0}
+
+    def flaky(request, **kwargs):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise urllib.error.HTTPError(request.full_url, 503, "Unavailable", {}, None)
+        return _Response("https://example.test/data", b"payload", "text/plain")
+
+    monkeypatch.setattr("dataset_factory.adapters._open_public_http", flaky)
+    monkeypatch.setattr("dataset_factory.adapters.time.sleep", lambda *_args: None)
+    monkeypatch.setattr(
+        "dataset_factory.adapters.socket.getaddrinfo",
+        lambda *_args, **_kwargs: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+    source = SourceCandidate.from_dict(
+        {
+            "uri": "https://example.test/data",
+            "source_kind": "http",
+            "rights": {"status": "verified", "license": "CC0-1.0"},
+        }
+    )
+    objects = list(HttpAdapter().acquire(source, tmp_path / "raw"))
+    assert len(objects) == 1
+    assert calls["n"] == 3

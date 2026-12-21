@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -244,6 +245,9 @@ class HttpAdapter:
             raise ValueError("HTTP max_bytes must be positive")
         if not 1 <= timeout <= 600:
             raise ValueError("HTTP timeout must be between 1 and 600 seconds")
+        delay = float(source.options.get("request_delay_seconds", 0))
+        if not 0 <= delay <= 60:
+            raise ValueError("HTTP request_delay_seconds must be between 0 and 60")
         configured_domains = source.options.get("allowed_domains")
         if configured_domains is not None and not isinstance(configured_domains, list):
             raise ValueError("HTTP allowed_domains must be a list")
@@ -260,13 +264,38 @@ class HttpAdapter:
             raise ValueError("HTTP allowed_domains cannot be empty")
         include_subdomains = bool(source.options.get("include_subdomains", False))
         headers = _source_headers(source)
+        if delay:
+            time.sleep(delay)
         request = urllib.request.Request(source.uri, headers=headers)
-        with _open_public_http(
-            request,
-            timeout=timeout,
-            allowed_domains=allowed_domains,
-            include_subdomains=include_subdomains,
-        ) as response:
+        opened = None
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                opened = _open_public_http(
+                    request,
+                    timeout=timeout,
+                    allowed_domains=allowed_domains,
+                    include_subdomains=include_subdomains,
+                )
+                break
+            except urllib.error.HTTPError as error:
+                if error.code in {404, 410}:
+                    # Bulk corpora may reference withdrawn or removed documents;
+                    # skip them instead of failing the entire run. Missing
+                    # sources remain visible as a spec-to-objects diff.
+                    return
+                if error.code >= 500 or error.code == 429:
+                    last_error = error  # transient: retry below
+                else:
+                    raise
+            except (urllib.error.URLError, TimeoutError) as error:
+                last_error = error  # transient network fault: retry below
+            if attempt < 2:
+                time.sleep(10 * (attempt + 1))
+        if opened is None:
+            assert last_error is not None
+            raise last_error
+        with opened as response:
             final_url = response.geturl()
             _assert_public_http_url(
                 final_url,
@@ -281,7 +310,7 @@ class HttpAdapter:
         target = raw_dir / "blobs" / digest[:2] / digest
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            temporary = target.with_name(f".{target.name}.tmp")
+            temporary = target.with_name(f".{target.name}.{threading.get_ident()}.tmp")
             temporary.write_bytes(body)
             temporary.replace(target)
         parsed = urllib.parse.urlparse(final_url)
@@ -401,7 +430,7 @@ class CrawlAdapter:
                         robots[origin] = parser
                     else:
                         robots[origin] = None
-                except (OSError, RuntimeError):
+                except (OSError, RuntimeError, ValueError):
                     robots[origin] = None
             parser = robots[origin]
             return bool(parser and parser.can_fetch(user_agent, url))
@@ -438,7 +467,10 @@ class CrawlAdapter:
                         )
                     body = response.read(max_bytes + 1)
                     header_type = response.headers.get("Content-Type")
-            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
+                # ValueError covers policy rejections (redirect outside the
+                # approved domains, non-public resolution): skip the page
+                # fail-safe without ever fetching a disallowed target.
                 continue
             if final_url is None or not selected(final_url):
                 continue

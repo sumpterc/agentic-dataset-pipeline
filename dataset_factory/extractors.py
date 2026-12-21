@@ -22,6 +22,17 @@ TEXT_EXTENSIONS = {
     ".md", ".markdown", ".rst", ".txt", ".html", ".htm", ".xml", ".yaml", ".yml",
 }
 TABLE_EXTENSIONS = {".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".parquet"}
+BINARY_ASSET_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff",
+    ".zip", ".gz", ".tgz", ".tar", ".bz2", ".xz", ".7z", ".rar",
+    ".so", ".dylib", ".dll", ".a", ".o", ".obj", ".lib", ".exe",
+    ".bin", ".safetensors", ".gguf", ".pt", ".pth", ".ckpt", ".h5", ".hdf5",
+    ".onnx", ".tflite", ".pb",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot",
+    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".mp3", ".wav", ".ogg", ".flac",
+    ".class", ".jar", ".whl", ".egg", ".pyc",
+    ".epub", ".mobi", ".azw", ".azw3", ".djvu",
+}
 
 
 def _path_for(item: AcquiredObject) -> Path:
@@ -134,6 +145,10 @@ def extract(item: AcquiredObject, requested_type: str = "auto") -> Iterable[dict
             payload_type = "table"
         else:
             payload_type = "document"
+    if suffix in BINARY_ASSET_EXTENSIONS:
+        # Non-text assets remain immutable raw blobs with provenance in the
+        # acquire-stage object log; they never become corpus records.
+        return
     try:
         if payload_type == "table":
             yield from _table_rows(item, suffix, data)
@@ -167,10 +182,17 @@ def extract(item: AcquiredObject, requested_type: str = "auto") -> Iterable[dict
         )
     except Exception as error:
         base = _base_record(item, payload_type=payload_type, path=path.name)
+        unique_path = (
+            item.metadata.get("original_path")
+            or item.metadata.get("relative_path")
+            or path.name
+        )
         yield {
             **base,
-            "record_id": f"rec-{sha256_text(item.source_id + ':error')[:24]}",
-            "content_sha256": sha256_text(""),
+            "record_id": f"rec-{sha256_text(f'{item.source_id}:error:{unique_path}')[:24]}",
+            # Keep the stored hash consistent with the audit invariant:
+            # table records are hashed from payload_json, others from content.
+            "content_sha256": sha256_text("{}" if payload_type == "table" else ""),
             "size_bytes": 0,
             "content": "",
             "payload_json": "{}",
