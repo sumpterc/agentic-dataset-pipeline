@@ -10,3 +10,5 @@ dataset-output/
 .dataset-factory/
 *.building/
 specs/
+scripts/make_round*_spec.py
+scripts/chain_r13_batch.py
