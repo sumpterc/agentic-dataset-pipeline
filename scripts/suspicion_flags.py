@@ -38,28 +38,24 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
+# Heuristic patterns live in suspicion_terms.json (data, not code) so the
+# pass stays domain-agnostic: swap the file for a different corpus domain.
+PROTOCOL_PATTERNS: list[str] = []
+SUPERLATIVES: list[str] = []
+TEMPLATE_MARKERS: list[str] = []
+
+
+def load_terms(path: Path) -> None:
+    global PROTOCOL_PATTERNS, SUPERLATIVES, TEMPLATE_MARKERS
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    PROTOCOL_PATTERNS = data["protocol_patterns"]
+    SUPERLATIVES = data["superlatives"]
+    TEMPLATE_MARKERS = data["template_markers"]
+
+
+load_terms(Path(__file__).with_name("suspicion_terms.json"))
+
 NUMBER_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:×|x|%|times|speedup)", re.I)
-BARE_NUMBER_RE = re.compile(r"\b(\d{2,4}(?:\.\d+)?)\b")
-PROTOCOL_PATTERNS = [
-    r"\b\d+\s*(?:train|training|val|valid|test)\b",
-    r"\b\d+\s*(?:epochs?|iterations?|seeds?|runs?)\b",
-    r"\b(?:rank|r)\s*[:=]?\s*\d+",
-    r"\bl(?:r|earning rate)\s*[:=]?\s*[0-9.eE+-]+",
-    r"\b(?:batch size|batch_size)\s*[:=]?\s*\d+",
-    r"\b(?:RTX|A100|H100|V100|T4|Titan|Apple M\d|CPU|GPU)\b",
-    r"\b\d+\s*(?:million|billion|M|B)\s*(?:parameters|params|samples|examples|tokens)\b",
-    r"\b\d+/\d+\s*(?:train|test|split)\b",
-    r"\b(?:train|test)\s*(?:set|split)\b",
-]
-SUPERLATIVES = [
-    "best across all", "outperforms all", "state-of-the-art", "highest",
-    "lowest", "superior to all", "best performance across",
-]
-TEMPLATE_MARKERS = [
-    "xxxx", "vol. xx", "do, not, us, this", "make sure to enter",
-    "conference'xx", "journal of latex class files", "vol. 14, no. 8",
-    "conference 'xx'", "isbn 978-x", "doi 10.1145/nnn",
-]
 TABLE_LINE_RE = re.compile(r"\d+\s*\|\s*\d+|\d+\.\d+\s+\d+\.\d+\s+\d+\.\d+")
 
 
@@ -96,8 +92,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--rag", required=True)
     ap.add_argument("--metadata", required=True)
+    ap.add_argument("--terms", default=None, help="heuristic patterns JSON (default: suspicion_terms.json next to this script)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
+
+    if args.terms:
+        load_terms(Path(args.terms))
 
     meta = json.loads(Path(args.metadata).read_text())
     by_paper: dict[str, list[dict]] = {}
