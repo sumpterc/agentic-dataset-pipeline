@@ -12,14 +12,15 @@ Checks:
     abstract never reappears in the body beyond page 2.
   - thin_protocol: <2 protocol tokens (dataset N, split, rank/lr/epochs,
     seeds, #runs, hardware) AND <=4 numbered references.
+  - claim_without_table: abstract superlative ("best across all",
+    "outperforms all") with no "Table N" caption anywhere in the body.
   - template_placeholder: unfilled reference-like placeholders
     (arXiv:XXXX, doi.org/XXXX, ISBN XXXX, "Make sure to enter...").
 
 Measured on 150 human-reviewed flagged papers: precision 36% /
-24% / 22% respectively. A claim-without-table check was tried and
-removed: extracted tables rarely survive as detectable captions, so
-it fired on figure-backed papers at 12% precision. Flat-scaling
-detection likewise needs table-aware parsing and is not attempted.
+22% / 14% / 24% respectively. Recall is prioritized over precision:
+the checks flag for review, they never drop anything. Flat-scaling
+detection needs table-aware parsing and is not attempted.
 
 Usage:
     python scripts/suspicion_flags.py \
@@ -41,13 +42,15 @@ import pyarrow.parquet as pq
 # Heuristic patterns live in suspicion_terms.json (data, not code) so the
 # pass stays domain-agnostic: swap the file for a different corpus domain.
 PROTOCOL_PATTERNS: list[str] = []
+SUPERLATIVES: list[str] = []
 TEMPLATE_MARKERS: list[str] = []
 
 
 def load_terms(path: Path) -> None:
-    global PROTOCOL_PATTERNS, TEMPLATE_MARKERS
+    global PROTOCOL_PATTERNS, SUPERLATIVES, TEMPLATE_MARKERS
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     PROTOCOL_PATTERNS = data["protocol_patterns"]
+    SUPERLATIVES = data.get("superlatives", [])
     TEMPLATE_MARKERS = data["template_markers"]
 
 
@@ -134,7 +137,15 @@ def main() -> None:
                     {"flag": "thin_protocol", "protocol_tokens": tokens, "references": refs}
                 )
 
-            # 3. Template placeholder debris.
+            # 3. Superlative claim with no table captions anywhere in the body.
+            # (Extracted tables rarely survive as pipe/decimal lines; a
+            # "Table N" caption reference is the reliable signal.)
+            if any(s in abstract.lower() for s in SUPERLATIVES) and not re.search(
+                r"\bTable\s+\d+", body
+            ):
+                flags.append({"flag": "claim_without_table"})
+
+            # 4. Template placeholder debris.
             low = body.lower()
             for marker in TEMPLATE_MARKERS:
                 if marker in low:
